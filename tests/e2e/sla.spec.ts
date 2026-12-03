@@ -6,7 +6,7 @@ import {
   waitForSynced,
   warmUpAndStart,
 } from './runner-fixtures';
-import { latencySummary } from './latency-helpers.js';
+import { latencySummary, type LatencySummary } from './latency-helpers.js';
 
 /**
  * M3-10 (#67): the G-M3 latency goals, **measured on the production build** the Playwright
@@ -19,12 +19,16 @@ import { latencySummary } from './latency-helpers.js';
  * is printed to stdout so a CI run is readable without re-running.
  *
  * The measurement discipline that matters most here: **both endpoints of each latency are read from
- * the same clock, inside the page.** Timestamping the tap from the Node side and the DOM update from
- * the page side would subtract two clocks that drift relative to each other and whose gap is
+ * the same clock.** Timestamping the tap from the Node side and the DOM update from the page side
+ * would subtract two clocks that drift relative to each other and whose gap is
  * Playwright's IPC, not the app — an earlier draft of `sync-latency.spec.ts` started its timer after
- * awaiting the response and reported a p95 of roughly nothing. So these specs install one capture
- * listener and one MutationObserver, and the only thing crossing the process boundary is a final
- * array read.
+ * awaiting the response and reported a p95 of roughly nothing. G-M3-2 and G-M3-4 read both
+ * endpoints *inside the page* for that reason: one capture listener and one MutationObserver each,
+ * with a final array read as the only thing crossing the process boundary. G-M3-3 is the stated
+ * exception — its two endpoints are two browser contexts, so both are read Node-side on one
+ * monotonic clock (`performance.now()`); each sample includes Playwright's assertion polling, which
+ * is part of the cross-device latency a user waits for, and no sample ever mixes a page clock with
+ * a Node clock.
  */
 
 const G_M3_2_BUDGET_MS = 50;
@@ -38,7 +42,8 @@ const G_M3_4_BUDGET_MS = 5_000;
  * These values are unchanged from the literals they replace: naming a wait is not moving a budget. The
  * SLA constants above are the enforced ones and none of them moved either. What was broken is that
  * G-M3-3 permitted 15 000 + 5 x 8 000 = **55 s of waiting** inside Playwright's **30 s** default test
- * timeout, and G-M3-4 permitted 10 000 + 15 000 = 25 s plus sixty UI activations inside the same 30 s.
+ * timeout (its declared wait is now 215 s after the sample count was pinned, against a 305 s clock),
+ * and G-M3-4 permitted 10 000 + 15 000 = 25 s plus sixty UI activations inside the same 30 s.
  * Audit 19 recorded the consequence for G-M3-3: the spec ran out its test budget **while printing a
  * passing measurement**, i.e. the wall clock failed and the goal did not. That is not contention, and
  * `docs/rca/m4-100-contention-ledger.md` now says so with the arithmetic.
@@ -52,8 +57,31 @@ const G_M3_4_DECLARED_WAIT_MS = G_M3_4_QUEUE_VISIBLE_MS + G_M3_4_DRAIN_WINDOW_MS
 
 const G_M3_3_BADGE_WINDOW_MS = 15_000;
 const G_M3_3_PROPAGATION_WINDOW_MS = 8_000;
-const G_M3_3_SAMPLES = 5;
-const G_M3_3_DECLARED_WAIT_MS = G_M3_3_BADGE_WINDOW_MS + G_M3_3_SAMPLES * G_M3_3_PROPAGATION_WINDOW_MS;
+/**
+ * Each sample now asserts the peer's value twice: the opposite value before the tap (proof that
+ * the sample is a transition, not a stale match) and the expected value after it. Both are
+ * permitted waits, so both belong in `G_M3_3_DECLARED_WAIT_MS` — a spec whose windows permit more
+ * waiting than its clock is the audit-19 defect this file exists to have fixed, and adding an
+ * assertion without adding its window would reintroduce it.
+ */
+const G_M3_3_PRE_STATE_WINDOW_MS = 2_000;
+/**
+ * The sample count is part of the statistic, not a tuning knob — #121's class applied to the
+ * other half of the same gate. Nearest-rank p95 is `ceil(0.95 * n) - 1`: at n = 5 that index is
+ * 4, the last sample, so p95 *is* the maximum, `aboveP95` is 0 on every run, and the 5 000 ms
+ * gate was decided by one propagation. At n = 20 the index is 18 < 19, so exactly one sample
+ * sits above p95 and a single slow propagation can no longer decide the gate.
+ *
+ * Cost, stated rather than discovered in CI: each sample is one real cross-device poll
+ * (`POLL_INTERVAL_VISIBLE_MS` = 4 s), so n = 20 costs ~88 s of measuring instead of ~22 s.
+ * Batching the taps to fit n = 20 into one poll was declined: it would have re-made the
+ * measurement's load shape (twenty mutations in flight) while fixing its denominator, which is
+ * #121's rule in reverse. The budget, the propagation window and the percentile method are
+ * untouched.
+ */
+const G_M3_3_SAMPLES = 20;
+const G_M3_3_SAMPLE_WAIT_MS = G_M3_3_PRE_STATE_WINDOW_MS + G_M3_3_PROPAGATION_WINDOW_MS;
+const G_M3_3_DECLARED_WAIT_MS = G_M3_3_BADGE_WINDOW_MS + G_M3_3_SAMPLES * G_M3_3_SAMPLE_WAIT_MS;
 /**
  * The ceiling actually asserted, and it is deliberately looser than the goal — for a reason that
  * has to survive review, because this is the line item most likely to be mistaken for a loosened
@@ -75,15 +103,18 @@ const G_M3_4_REGRESSION_CEILING_MS = 15_000;
 
 /**
  * Records the distribution (median, p95, max, and — the #121 guard — how many samples sit
- * strictly above p95), then hands back p95 for the caller's assertion.
+ * strictly above p95), then hands back the whole summary so a caller can assert that the
+ * statistic is both non-degenerate and under budget. G-M3-4 ignores the return value on
+ * purpose: its single drain sample is a regression ceiling, and a one-sample p95 *is* its
+ * maximum by definition.
  */
-function report(label: string, samples: number[]): number {
+function report(label: string, samples: number[]): LatencySummary {
   const s = latencySummary(samples);
   console.log(
     `[${label}] n=${s.n} median=${s.median.toFixed(1)}ms p95=${s.p95.toFixed(1)}ms ` +
       `max=${s.max.toFixed(1)}ms aboveP95=${s.aboveP95}`,
   );
-  return s.p95;
+  return s;
 }
 
 test.describe('M3 latency goals (production build)', () => {
@@ -337,8 +368,10 @@ test('G-M3-3 — cross-device propagation reaches a second open session in under
   browser,
 }) => {
   /*
-   * 55 s of permitted waiting by its own arithmetic (`G_M3_3_DECLARED_WAIT_MS`), plus two signed-in
-   * contexts and a UI day-start — which is the `WORKOUT_FLOW_TIMEOUT_MS` class of setup, twice over.
+   * 215 s of permitted waiting by its own arithmetic (`G_M3_3_DECLARED_WAIT_MS` = 15 s +
+   * 20 x (2 s + 8 s)),
+   * plus two signed-in contexts and a UI day-start — which is the `WORKOUT_FLOW_TIMEOUT_MS` class
+   * of setup, twice over.
    * The 30 s default it ran under was less than its own queue-badge and propagation windows together, so
    * the spec could exhaust its clock while the goal it measures was passing. That is audit 19, and it was
    * a clock bug rather than a flake.
@@ -364,20 +397,70 @@ test('G-M3-3 — cross-device propagation reaches a second open session in under
     const propagation: number[] = [];
     const ticks = pageA.locator('[data-testid^="tick-"]:not([disabled])');
     const total = await ticks.count();
-    for (let index = 0; index < Math.min(total, 5); index += 1) {
-      const before = Date.now();
-      await ticks.nth(index).click();
+    expect(
+      total,
+      'no loggable set rows on the first device — the sample count cannot be reached',
+    ).toBeGreaterThan(0);
+
+    // Exactly `G_M3_3_SAMPLES` propagations, cycling the rows when there are fewer of them. A
+    // second pass over a row *un-logs* it (`runner.tsx:937` passes `!isCompleted`), so the value
+    // the peer must end up showing alternates with the pass, and each assertion is still a
+    // transition from the state the previous pass confirmed rather than a match against a stale
+    // value.
+    const passes = Math.ceil(G_M3_3_SAMPLES / total);
+    for (let index = 0; index < G_M3_3_SAMPLES; index += 1) {
+      const row = index % total;
+      const expected = Math.floor(index / total) % 2 === 0 ? 'true' : 'false';
+      // The peer's row is addressed by its test id, not by an index: device B's rows were
+      // `disabled` when this was first counted (its own projection had not finished), so
+      // `[disabled]` there returned zero and an index compared two different rows.
+      const testId = await ticks.nth(row).getAttribute('data-testid');
+      expect(testId, 'the tapped row carries no test id to address on the peer').not.toBeNull();
+      const peer = pageB.locator(`[data-testid="${testId}"]`);
+      // The peer must hold the *opposite* value before this tap: that is what makes pass 0's
+      // transition proven as well. Without it, a row that already started logged would satisfy
+      // the post-click assertion against a stale value and record a ~0 ms sample.
+      await expect(peer).toHaveAttribute(
+        'aria-pressed',
+        expected === 'true' ? 'false' : 'true',
+        { timeout: G_M3_3_PRE_STATE_WINDOW_MS },
+      );
+      // A monotonic, sub-millisecond clock at both ends: `Date.now()`'s integer milliseconds let
+      // the two slowest samples tie often enough that `aboveP95` could read 0 on a tie rather
+      // than on a collapsed percentile — the guard below must not fire on a rounding artefact.
+      const before = performance.now();
+      await ticks.nth(row).click();
       // Device B discovers the change on its own poll — nothing on A tells B. Waiting for B's copy
-      // of the *same* row to read pressed is the whole cross-device claim.
-      await expect(
-        pageB.locator(`[data-testid^="tick-"]`).nth(index),
-      ).toHaveAttribute('aria-pressed', 'true', { timeout: G_M3_3_PROPAGATION_WINDOW_MS });
-      propagation.push(Date.now() - before);
+      // of the *same* row to show the value this mutation implies is the cross-device claim.
+      await expect(peer).toHaveAttribute(
+        'aria-pressed',
+        expected,
+        { timeout: G_M3_3_PROPAGATION_WINDOW_MS },
+      );
+      propagation.push(performance.now() - before);
     }
-    const p95 = report('G-M3-3 cross-device', propagation);
-    expect(p95, `p95 ${p95.toFixed(0)}ms exceeds the ${G_M3_3_BUDGET_MS}ms goal`).toBeLessThan(
-      G_M3_3_BUDGET_MS,
+
+    const summary = report('G-M3-3 cross-device', propagation);
+    console.log(
+      `[G-M3-3 cross-device] rows=${total} passes=${passes} issued=${G_M3_3_SAMPLES}`,
     );
+    // A fence, not a runtime check: this cannot fail while the loop above is uncapped, and that is
+    // the point — re-capping it (`Math.min(total, ...)`, the bug this replaces) would silently
+    // shrink the denominator, so it must fail loudly instead of printing a smaller n.
+    expect(
+      summary.n,
+      `measured ${summary.n} propagations against ${G_M3_3_SAMPLES} issued`,
+    ).toBe(G_M3_3_SAMPLES);
+    // #121's guard: one propagation must not decide the gate. If p95 equals the maximum, the
+    // percentile collapsed and this run is decided by a single observation — fail it loudly.
+    expect(
+      summary.degenerate,
+      'p95 collapsed to the maximum at this sample size; the gate is decided by one propagation (#121)',
+    ).toBe(false);
+    expect(
+      summary.p95,
+      `p95 ${summary.p95.toFixed(0)}ms exceeds the ${G_M3_3_BUDGET_MS}ms goal`,
+    ).toBeLessThan(G_M3_3_BUDGET_MS);
   } finally {
     await a?.close();
     await b?.close();

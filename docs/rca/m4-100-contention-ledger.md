@@ -185,9 +185,9 @@ while two of them *declare* more permitted waiting than that. Both are now set f
 
 | Spec | Declared waits | Measured solo, quiet box (load 1.08 / 2.33) | Old clock | New clock |
 | :-- | :-- | :-- | :-- | :-- |
-| **G-M3-3** `:315` | 15 000 + 20 × (2 000 + 8 000) = **215 s** — was 5 × 8 000 = 55 s until 2026-12-03, when the sample count was pinned (at n = 5 the nearest-rank p95 *is* the maximum) | **25.7 s at n=5** — 86 % of the 30 s default; ~88 s of measuring at the pinned count | 30 s | 305 s (215 s + `WORKOUT_FLOW_TIMEOUT_MS`) |
-| G-M3-4 `:169` | 10 000 + 15 000 = 25 s | 8.3 s (16.1 s in an earlier solo) | 30 s | 115 s |
-| G-M3-2 `:94` | **none declared** | 5.8 s | 30 s | **30 s, left alone** |
+| **G-M3-3** `:367` | 15 000 + 20 × (2 000 + 8 000) = **215 s** — was 5 × 8 000 = 55 s until 2026-12-03, when the sample count was pinned (at n = 5 the nearest-rank p95 *is* the maximum) | **25.7 s at n=5** — 86 % of the 30 s default; ~88 s of measuring at the pinned count | 30 s | 305 s (215 s + `WORKOUT_FLOW_TIMEOUT_MS`) |
+| G-M3-4 `:218` | 10 000 + 15 000 = 25 s | 8.3 s (16.1 s in an earlier solo) | 30 s | 115 s |
+| G-M3-2 `:121` | **none declared** | 5.8 s | 30 s | **30 s, left alone** |
 
 G-M3-3's number is the one that retires the story. Audit 19 recorded it "running out its 30 s *test* budget
 while printing a **passing** measurement", and that is exactly what a 25.7 s quiet-box baseline inside a
@@ -202,7 +202,7 @@ is now 20 (`ceil(19) − 1 = 18 < 19`), the loop issues exactly 20 propagations 
 with parity-aware assertions instead of `Math.min(total, 5)`, and the spec asserts both `n == 20`
 and `aboveP95 > 0`. Measured on the ext4 mirror: **before `n=5 median 4365 p95 4438 max 4438
 aboveP95=0`; after `n=20 p95 4367.2 / 4395.1 / 4375.4 / 4404.4 ms, aboveP95=1` across four runs, the last on
-the final bytes**, rows=17, passes=2 every time. The after-run times both ends on `performance.now()`, so
+the final bytes**, rows=17, passes=2 every time; a fifth run inside the full battery (**85/85 specs green**, 7.7 m) logged `n=20 p95 4413.6 ms, aboveP95=1` in 90 s. The after-run times both ends on `performance.now()`, so
 two samples cannot tie into a false `aboveP95=0`; the before-run predates that switch, and the
 sub-millisecond difference changes no conclusion. `G_M3_3_BUDGET_MS`, the nearest-rank method
 and `POLL_INTERVAL_VISIBLE_MS` did not move; the declared waits are now 215 s (the pre-tap
@@ -259,7 +259,7 @@ The green repro produced per-spec durations for all 61 specs. Slowest four, agai
 
 | Spec | Duration | Its real clock | Utilisation |
 | :-- | :-- | :-- | :-- |
-| `sla.spec.ts:315` G-M3-3 | 102–126 s at n=20 (25.6 s at the old n=5) | 305 s (from its 215 s of declared waits) | 33–41 % |
+| `sla.spec.ts:367` G-M3-3 | 90–126 s at n=20 (25.6 s at the old n=5) | 305 s (from its 215 s of declared waits) | 30–41 % |
 | `timers.spec.ts:307` | 23.6 s | 90 s (`WORKOUT_FLOW_TIMEOUT_MS`, already present at `:308`) | 26 % |
 | `session-runner.spec.ts:202` | 18.3 s | 90 s | 20 % |
 | `lighthouse.spec.ts:276` | 13.5 s | **30 s default** → now 240 s | **45 % → 6 %** |

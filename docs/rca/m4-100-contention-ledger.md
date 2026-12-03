@@ -191,6 +191,8 @@ while two of them *declare* more permitted waiting than that. Both are now set f
 
 *Line references in this ledger are as of the run each row cites; the three above were refreshed to the current declarations on 2026-12-03.*
 
+*The "Measured solo" durations are whole-test wall times, including queue construction; the budgeted drains are printed separately by `sla.spec.ts` (G-M3-4's `online→empty`, G-M3-3's p95), not by the list reporter's parenthetical. STATE's 7.2 s whole-test figure was most likely read as a drain exactly once, producing a false 2 247 ms miss; the prior raw log is gone, but a repeat of that 85-test battery measured a 350 ms drain with the same 7.2 s whole-test time. A real 7 s drain is possible under heavy contention (8 358 / 11 676 ms in the M4-91 record); the lost raw log cannot distinguish such apply-path contention from a harness/network delay, and no uncontended run reproduced it.*
+
 G-M3-3's number is the one that retires the story. Audit 19 recorded it "running out its 30 s *test* budget
 while printing a **passing** measurement", and that is exactly what a 25.7 s quiet-box baseline inside a
 30 s clock predicts: **4.3 s of headroom** on a spec whose own assertion windows permit 55 s of waiting. No

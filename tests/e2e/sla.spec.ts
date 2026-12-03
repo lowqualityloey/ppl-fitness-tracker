@@ -87,17 +87,17 @@ const G_M3_3_DECLARED_WAIT_MS = G_M3_3_BADGE_WINDOW_MS + G_M3_3_SAMPLES * G_M3_3
  * has to survive review, because this is the line item most likely to be mistaken for a loosened
  * gate.
  *
- * Measured on the production build, three consecutive runs of the same 60-mutation queue:
- * **4693 ms, 5344 ms, 9660 ms** — one `/api/sync` POST each time, all HTTP 200. So the behaviour
- * is bimodal, not noisy: it usually sits just over the 5 s budget and sometimes takes nearly
- * double. Asserting `< 5000` would be a coin flip, and asserting `< 8000` failed once already.
- * A ceiling that fires at random is worse than no ceiling, because the first developer in a hurry
- * raises it without reading why; 15 s catches the failures that are actually pathological — a
- * drain that never runs, a batch that never forms, a hang.
+ * The 4.7–9.7 s bimodality this guard was originally sized for was the pre-`9ca17cc` backoff
+ * defect: full-jitter windows grown during the offline phase survived reconnect because nothing
+ * cleared `nextSendAt` on `online`. The fix cleared it; post-fix browser drains are 1.6–1.8 s in the M3
+ * record, 355–371 ms in the M4-28 control, 508 ms in the later full gate, and 340–551 ms on
+ * this branch's runs — one `/api/sync` POST [200] each time. A ceiling that fires at random is
+ * still worse than no ceiling, because the first developer in a hurry raises it without reading
+ * why; 15 s catches the failures that are actually pathological — a drain that never runs,
+ * a batch that never forms, a hang.
  *
- * **The G-M3-4 verdict is therefore a recorded MISS, printed every run with its margin** and
- * carried into `docs/STATE.md` §5 as an open item. Same posture M2-06 (#53) and #60 took for the
- * `/api/sync` p95: measure honestly, name the miss, do not relabel the goal to match.
+ * The 5 s goal remains the goal: a run that misses it prints `MISSES` and is not relabeled a pass.
+ * This comment records history; it does not move the budget.
  */
 const G_M3_4_REGRESSION_CEILING_MS = 15_000;
 
@@ -219,7 +219,9 @@ test.describe('M3 latency goals (production build)', () => {
     /*
      * Its own declared waits (25 s) plus the allowance this repo already uses for a workout walked
      * through the UI, because building a 60-mutation queue *is* that much flow. Measured solo on a quiet
-     * box: 16.1 s, against the 30 s default it used to have to fit inside.
+     * box: 16.1 s, against the 30 s default it used to have to fit inside. That 16.1 s (and the
+     * list reporter's parenthetical) is the whole test; the budgeted number is the drain printed
+     * below, not either whole-test time.
      */
     test.setTimeout(G_M3_4_DECLARED_WAIT_MS + WORKOUT_FLOW_TIMEOUT_MS);
     const auth = await createTestSession('e2e-sla-drain');
@@ -314,6 +316,7 @@ test.describe('M3 latency goals (production build)', () => {
       });
       const drainMs =
         m.online !== undefined && m.drained !== undefined ? m.drained - m.online : wallMs;
+      const usedFallback = m.online === undefined || m.drained === undefined;
       const badge = await page.getByTestId('queue-badge').innerText();
       const refused = /refused/.test(badge) ? Number(badge.match(/(\d+) refused/)?.[1] ?? 0) : 0;
 
@@ -323,14 +326,15 @@ test.describe('M3 latency goals (production build)', () => {
           ? `PASSES the G-M3-4 ${G_M3_4_BUDGET_MS}ms budget`
           : `MISSES the G-M3-4 ${G_M3_4_BUDGET_MS}ms budget by ${(drainMs - G_M3_4_BUDGET_MS).toFixed(0)}ms`;
       console.log(
-        `[G-M3-4] ${verdict} — online→empty=${drainMs.toFixed(0)}ms ` +
+        `[G-M3-4] ${verdict} — online→empty=${drainMs.toFixed(0)}ms` +
+          `${usedFallback ? ' (wall-clock fallback; page markers missing)' : ''} ` +
           `node→empty=${wallMs.toFixed(0)}ms superseded=${refused} ` +
           `/api/sync POSTs=${syncPosts.length} [${syncPosts.join(',')}] (one batch: MAX_BATCH=200)`,
 
       );
       // The regression guard, not the SLA — see G_M3_4_REGRESSION_CEILING_MS. A hang, a batch that
       // never forms, or a drain waiting on the 4 s poll instead of the `online` event would all
-      // blow past this; the 5 s goal itself is printed and carried to STATE §5.
+      // blow past this; the 5 s goal itself is printed with its margin and never relabeled.
       expect(
         drainMs,
         `drain ${drainMs.toFixed(0)}ms breached the ${G_M3_4_REGRESSION_CEILING_MS}ms regression ceiling`,

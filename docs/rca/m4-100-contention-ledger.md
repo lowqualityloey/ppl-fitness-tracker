@@ -189,6 +189,8 @@ while two of them *declare* more permitted waiting than that. Both are now set f
 | G-M3-4 `:218` | 10 000 + 15 000 = 25 s | 8.3 s (16.1 s in an earlier solo) | 30 s | 115 s |
 | G-M3-2 `:121` | **none declared** | 5.8 s | 30 s | **30 s, left alone** |
 
+*Line references in this ledger are as of the run each row cites; the three above were refreshed to the current declarations on 2026-12-03.*
+
 G-M3-3's number is the one that retires the story. Audit 19 recorded it "running out its 30 s *test* budget
 while printing a **passing** measurement", and that is exactly what a 25.7 s quiet-box baseline inside a
 30 s clock predicts: **4.3 s of headroom** on a spec whose own assertion windows permit 55 s of waiting. No

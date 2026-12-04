@@ -22,14 +22,6 @@ import {
  */
 test.describe.configure({ mode: 'serial' });
 
-/*
- * G-M3-3 opens two browser contexts and measures twenty cross-device propagations
- * while G-M3-4 builds a sixty-mutation offline queue and drains it. On a two-worker
- * runner they can overlap, and run 47240473762 showed G-M3-4 still waiting at the
- * full 15 s regression window. Run the three gates serially; the budgets are unchanged.
- */
-test.describe.configure({ mode: 'serial' });
-
 /**
  * M3-10 (#67): the G-M3 latency goals, **measured on the production build** the Playwright
  * webServer boots (`next build && next start`), not a dev server.

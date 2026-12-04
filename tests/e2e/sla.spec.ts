@@ -13,6 +13,15 @@ import {
   type DrainMarkers, type LatencySummary,
 } from './latency-helpers.js';
 
+/*
+ * Serialize this file's latency gates. G-M3-3 opens two browser contexts and measures twenty
+ * cross-device propagations while G-M3-4 builds a sixty-mutation offline queue and drains it; on the
+ * two-worker CI runner they can overlap, and run 47240473762 showed G-M3-4's queue still waiting at
+ * the full 15 s regression window. Running the three gates in one worker removes that contention.
+ * This changes scheduling only: the 5 s goals, the 15 s G-M3-4 ceiling and every assertion stay put.
+ */
+test.describe.configure({ mode: 'serial' });
+
 /**
  * M3-10 (#67): the G-M3 latency goals, **measured on the production build** the Playwright
  * webServer boots (`next build && next start`), not a dev server.

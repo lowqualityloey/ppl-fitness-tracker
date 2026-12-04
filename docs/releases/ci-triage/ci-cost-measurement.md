@@ -157,5 +157,44 @@ During this work a run failed with the readiness probe answering **500**, the lo
 `Can't resolve '@vercel/turbopack-next/internal/font/google/font'`. The cause was a `.next` font
 cache left half-written by a `next dev` that had been SIGKILLed mid-compile during port experiments,
 not the harness: `rm -rf .next` and the next run was green in 100 s, cold. CI never sees this — it
-has no persisted `.next` — but a workstation can, and the cure is the cache reset rather than a
-re-run.
+has no persisted `.next` — but a workstation can, and the cure is the cache reset rather than a re-run.
+
+---
+
+## Test Suite split and Playwright install: 2026-12-04
+
+**Before — run 47240473762 (PR #194, `6a80125`), one `test` job, 17m23s.** Step timestamps from
+`gh run view 47240473762 --json jobs` and the job log groups:
+
+| Phase | Measured |
+| :--- | ---: |
+| `npm ci` | 67 s |
+| `npx supabase start` | 86 s |
+| `npm test` | 25 s |
+| `npm run test:api` | 61 s |
+| `npx playwright install --with-deps chromium` (browser cache hit) | **4m40s** |
+| Playwright e2e | **4m16s** |
+| Unlogged finalization after the last log line | **~3m54s** |
+
+That is 17m23s of critical path for a single job: the API suite waited for Supabase, the browser
+install waited for the API suite, and the e2e battery waited for the install. The browser cache was a
+hit (`~/.cache/ms-playwright` restored), but `--with-deps` still ran an apt fetch; the 4m40s step is
+mostly that fetch, not a browser download.
+
+This branch makes two independent changes, both measured against a fresh run rather than projected:
+
+1. **Split the jobs.** `test` runs lint, typecheck, the security check, preflight, `npm test` and the
+   API route-handler suites and then stops Supabase. `e2e` runs the local stack, the browser install,
+   one production build, the browser suites, artifact upload and Supabase teardown. They run in
+   parallel on separate runners.
+2. **Stop paying apt on a browser-cache hit.** `npx playwright install chromium` runs first; the
+   `--with-deps` apt path runs only when the browser cache misses. A cached-browser smoke test falls
+   back to the install-deps path once if the runner image is missing a library.
+
+The e2e lane builds once and starts one production server, then runs the load-sensitive SLA and
+sync-latency specs at `--workers=1` before the functional battery at `--workers=2`. The 5 s goal and
+15 s regression ceiling are unchanged; this is scheduling, not a budget change.
+
+**After — pending the first Test Suite run on this branch.** The two job durations and the job-log
+step timestamps will be read from that run's `gh run view --json jobs` output and recorded here. Until
+then the post-change total is `not measured`; the ≤8 minute figure is the target, not a result.

@@ -211,6 +211,13 @@ jobs:
       - name: Start Supabase
         run: npx supabase start -x realtime,storage-api,imgproxy,edge-runtime,logflare,vector
 
+      # The old single job ran `npm test` before the browser suite, and that lane
+      # leaves the local routine seed in place. The split e2e job is isolated, so
+      # seed explicitly; without it every authenticated page renders "No routine
+      # content yet" and the browser suite fails on missing training days.
+      - name: Seed local routine content
+        run: npm run db:seed && npm run db:seed:stretches
+
       # The browser cache is keyed by the exact Playwright version, not the lockfile.
       # A cache hit used to still run `--with-deps`, whose apt fetch cost ~4m30s in
       # run 47240473762 even though the browser archive was already restored. Install

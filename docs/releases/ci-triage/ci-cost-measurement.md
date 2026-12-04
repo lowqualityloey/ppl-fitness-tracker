@@ -191,10 +191,28 @@ This branch makes two independent changes, both measured against a fresh run rat
    `--with-deps` apt path runs only when the browser cache misses. A cached-browser smoke test falls
    back to the install-deps path once if the runner image is missing a library.
 
-The e2e lane builds once and starts one production server, then runs the load-sensitive SLA and
-sync-latency specs at `--workers=1` before the functional battery at `--workers=2`. The 5 s goal and
-15 s regression ceiling are unchanged; this is scheduling, not a budget change.
+The e2e lane uses the normal Playwright webServer path: one production build and one `next start`,
+then the full browser suite. The SLA spec runs under file-level serial mode so G-M3-3 and G-M3-4
+cannot overlap. The 5 s goal and 15 s regression ceiling are unchanged; this is scheduling, not a
+budget change.
 
-**After — pending the first Test Suite run on this branch.** The two job durations and the job-log
-step timestamps will be read from that run's `gh run view --json jobs` output and recorded here. Until
-then the post-change total is `not measured`; the ≤8 minute figure is the target, not a result.
+**After — run 47255501417 (PR #195, `ee60085`), 5m56s wall clock.**
+
+| Job | Started | Completed | Duration |
+| :--- | :--- | :--- | ---: |
+| `test` | 02:57:15Z | 03:02:04Z | **4m49s** |
+| `e2e` | 02:57:14Z | 03:03:10Z | **5m56s** |
+| Run (both jobs in parallel) | 02:57:12Z | 03:03:10Z | **5m56s** |
+
+Both jobs passed. The `test` lane ran 748 unit/integration tests across 71 files and 86 API tests
+across 14 files; the e2e lane passed **85/85** browser tests in **3.1m**. The browser cache was a hit:
+`Install Playwright Chromium` completed in 4 s and the `--with-deps` apt step was skipped.
+
+Two lane-only defects were found and fixed before this measurement, because the first run of the
+split workflow was red for reasons the old single job did not have: (1) the e2e lane's isolated
+Supabase had no routine seed, so every authenticated page rendered "No routine content yet";
+(2) the manual prestarted-server path did not behave like the green webServer path. The final e2e lane
+seeds `db:seed` and `db:seed:stretches` after `supabase start`, uses the normal Playwright webServer,
+and runs `sla.spec.ts` under file-level serial mode.
+
+**17m23s → 5m56s: a 66% reduction in critical-path wall clock**, against the ≤8 minute target.

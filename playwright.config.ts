@@ -18,17 +18,10 @@ export default defineConfig({
     // one outcome #100 exists to prevent.
     trace: "retain-on-failure",
   },
-  // The CI e2e job builds once and starts one production server before invoking
-  // Playwright twice (latency gates first, functional suite second). Local runs keep
-  // the self-contained build+start behavior. The CI step copies the fixed JSON report
-  // after each invocation so both survive in the failure artifact.
-  webServer:
-    process.env.PLAYWRIGHT_SKIP_WEBSERVER === "1"
-      ? undefined
-      : {
-          command: "npm run build && npm run start",
-          url: "http://localhost:3001",
-          reuseExistingServer: !process.env.CI,
-          timeout: 120_000,
-        },
+  webServer: {
+    command: "npm run build && npm run start",
+    url: "http://localhost:3001",
+    reuseExistingServer: !process.env.CI,
+    timeout: 120_000,
+  },
 });

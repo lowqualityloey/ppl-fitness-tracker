@@ -247,52 +247,11 @@ jobs:
             npx playwright install-deps chromium
           fi
 
-      # Build once. The normal Playwright webServer config does build+start per
-      # invocation; the e2e lane starts one server and runs both test groups against it.
-      - name: Build production bundle
-        run: npm run build
-
-      - name: Run E2E suite against one production server
-        env:
-          PLAYWRIGHT_SKIP_WEBSERVER: "1"
-        run: |
-          set +e
-          npm run start > /tmp/next-start.log 2>&1 &
-          server_pid=$!
-          cleanup() {
-            kill "$server_pid" 2>/dev/null || true
-            wait "$server_pid" 2>/dev/null || true
-          }
-          trap cleanup EXIT
-
-          ready=0
-          for _ in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:3001/api/health >/dev/null; then
-              ready=1
-              break
-            fi
-            sleep 1
-          done
-          if [ "$ready" -ne 1 ]; then
-            echo "::error::Next production server did not become ready"
-            cat /tmp/next-start.log
-            exit 1
-          fi
-
-          # The latency gates run alone, on one worker: G-M3-3 opens two contexts and
-          # measures twenty propagations while G-M3-4 drains a sixty-mutation queue,
-          # and their overlap is what missed the G-M3-4 ceiling in run 47240473762.
-          npx playwright test tests/e2e/sla.spec.ts tests/e2e/sync-latency.spec.ts --workers=1
-          sla_status=$?
-          cp test-results/playwright.json test-results/playwright-sla.json 2>/dev/null || true
-
-          npx playwright test --grep-invert "M3 latency goals|production-mode measurements|G-M3-3" --workers=2
-          functional_status=$?
-          cp test-results/playwright.json test-results/playwright-functional.json 2>/dev/null || true
-
-          if [ "$sla_status" -ne 0 ] || [ "$functional_status" -ne 0 ]; then
-            exit 1
-          fi
+      # The normal Playwright webServer builds and starts the production app; this is
+      # the same path the green single-job run used. The SLA spec carries a file-level
+      # serial mode so G-M3-3 and G-M3-4 cannot overlap.
+      - name: Run E2E suite against the production build
+        run: npm run test:e2e
 
       - name: Upload Playwright failure artifacts
         if: failure()

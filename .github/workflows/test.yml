@@ -60,6 +60,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     # Job-level so every DB-backed step gets the same credentials. These were
     # previously inline on a single `npm test` step, which meant any additional
@@ -170,23 +171,58 @@ jobs:
       - name: Run API route-handler suites
         run: npm run test:api
 
-      # CI-runtime reduction (2026-10-23). Measured on runs 39886239089 (PR) and
-      # 39888699197 (main): the browser download cost 152 s and 453 s respectively —
-      # the same work, a 5-minute spread from network alone. Cache it and pay that
-      # cost only when the Playwright version actually changes.
-      #
-      # The key is the exact installed version, deliberately not the lockfile hash
-      # (an unrelated dependency bump would throw the cache away) and deliberately
-      # without `restore-keys` (a partial browser set from another revision is worse
-      # than a clean miss). `--with-deps` stays on the install so system libraries
-      # are still installed on a hit; the cache holds browsers, never credentials.
-      #
-      # Cache scope is not symmetric: a `push` run on main writes a cache every PR can
-      # restore, while a `pull_request` run writes only to refs/pull/N/merge. The first
-      # run after this lands is therefore a MISS on both lanes — expected, not a failure.
-      # The probe must fail the step, not just print nothing: a failed command
-      # substitution inside an `echo` still exits 0, which would write an empty
-      # version and poison the key with a cache every future run restores.
+      # The DB-backed lane ends here. The browser lane below is a separate job so
+      # its Playwright install and production build can run while these checks finish.
+      - name: Stop Supabase
+        if: always()
+        run: npx supabase stop --no-backup || true
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    # Same CI fixture credentials as `test`; see that block for provenance. The e2e
+    # lane only needs the local stack, not a migration connection, but keeping the
+    # same values avoids a second, subtly different environment.
+    env:
+      DATABASE_URL: postgresql://app_authenticated.pooler-dev:Wd7EmwRWWqY9s7jMVD3kVqnt+OaW5PowxNIxCY5Ful0=@127.0.0.1:54329/postgres
+      MIGRATION_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
+      NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0
+      NEXT_PUBLIC_APP_URL: http://localhost:3001
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          # The legacy-parity spec needs the merge base against origin/main.
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Start Supabase
+        run: npx supabase start -x realtime,storage-api,imgproxy,edge-runtime,logflare,vector
+
+      # The old single job ran `npm test` before the browser suite, and that lane
+      # leaves the local routine seed in place. The split e2e job is isolated, so
+      # seed explicitly; without it every authenticated page renders "No routine
+      # content yet" and the browser suite fails on missing training days.
+      - name: Seed local routine content
+        run: npm run db:seed && npm run db:seed:stretches
+
+      # The browser cache is keyed by the exact Playwright version, not the lockfile.
+      # A cache hit used to still run `--with-deps`, whose apt fetch cost ~4m30s in
+      # run 47240473762 even though the browser archive was already restored. Install
+      # system libraries only on a cache miss, then smoke-test the cached browser and
+      # fall back once if the runner image is missing a library.
       - name: Resolve Playwright version
         id: playwright-version
         run: |
@@ -204,24 +240,35 @@ jobs:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-playwright-${{ steps.playwright-version.outputs.version }}
 
-      # M3-03 (#60): the browser gate, deliberately last. Every suite above proves a
-      # contract; this one proves the thing a user can see, and it is the only job
-      # that boots a **production** build (`playwright.config.ts` webServer runs
-      # `npm run build && npm run start` on :3001) — which is what makes its latency numbers
-      # quotable and the API suites' dev-mode numbers not.
-      #
-      # `--with-deps` is not optional. The first local run of this directory failed
-      # with `browserType.launch` exit 127 — `libnspr4.so` / `libnss3.so` missing —
-      # which is an unusable browser, not a failing test, and produced seven failures
-      # that looked like product defects. GitHub's runner image does not preinstall
-      # them either.
-      - name: Install Playwright browsers (with system libraries)
-        run: npx playwright install --with-deps chromium
+      - name: Install Playwright Chromium
+        run: npx playwright install chromium
 
+      - name: Install Playwright system dependencies (cache miss only)
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: npx playwright install-deps chromium
+
+      - name: Verify Chromium launches
+        run: |
+          if ! node --input-type=module -e "import { chromium } from '@playwright/test'; const browser = await chromium.launch(); await browser.close();"; then
+            echo "::warning::Chromium could not launch from the restored browser set; installing system dependencies"
+            npx playwright install-deps chromium
+          fi
+
+      # The normal Playwright webServer builds and starts the production app; this is
+      # the same path the green single-job run used. The SLA spec carries a file-level
+      # serial mode so G-M3-3 and G-M3-4 cannot overlap.
       - name: Run E2E suite against the production build
         run: npm run test:e2e
 
-      # `Stop Supabase` used to run here under `if: always()`. Deleted 2026-10-23: the
-      # job runs on a fresh `ubuntu-latest` VM that is destroyed with the job, so the
-      # teardown cost 16-26 s per run and could not affect a later step. If local `act`
-      # use ever appears, restore it as `if: always() && env.ACT`.
+      - name: Upload Playwright failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/**
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Stop Supabase
+        if: always()
+        run: npx supabase stop --no-backup || true

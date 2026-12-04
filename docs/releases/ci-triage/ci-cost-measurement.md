@@ -157,5 +157,73 @@ During this work a run failed with the readiness probe answering **500**, the lo
 `Can't resolve '@vercel/turbopack-next/internal/font/google/font'`. The cause was a `.next` font
 cache left half-written by a `next dev` that had been SIGKILLed mid-compile during port experiments,
 not the harness: `rm -rf .next` and the next run was green in 100 s, cold. CI never sees this — it
-has no persisted `.next` — but a workstation can, and the cure is the cache reset rather than a
-re-run.
+has no persisted `.next` — but a workstation can, and the cure is the cache reset rather than a re-run.
+
+---
+
+## Test Suite split and Playwright install: 2026-12-04
+
+**Before — run 47240473762 (PR #194, `6a80125`), one `test` job, 17m23s.** Step timestamps from
+`gh run view 47240473762 --json jobs` and the job log groups:
+
+| Phase | Measured |
+| :--- | ---: |
+| `npm ci` | 67 s |
+| `npx supabase start` | 86 s |
+| `npm test` | 25 s |
+| `npm run test:api` | 61 s |
+| `npx playwright install --with-deps chromium` (browser cache hit) | **4m40s** |
+| Playwright e2e | **4m16s** |
+| Unlogged finalization after the last log line | **~3m54s** |
+
+That is 17m23s of critical path for a single job: the API suite waited for Supabase, the browser
+install waited for the API suite, and the e2e battery waited for the install. The browser cache was a
+hit (`~/.cache/ms-playwright` restored), but `--with-deps` still ran an apt fetch; the 4m40s step is
+mostly that fetch, not a browser download.
+
+This branch makes two independent changes, both measured against a fresh run rather than projected:
+
+1. **Split the jobs.** `test` runs lint, typecheck, the security check, preflight, `npm test` and the
+   API route-handler suites and then stops Supabase. `e2e` runs the local stack, the browser install,
+   one production build, the browser suites, artifact upload and Supabase teardown. They run in
+   parallel on separate runners.
+2. **Stop paying apt on a browser-cache hit.** `npx playwright install chromium` runs first; the
+   `--with-deps` apt path runs only when the browser cache misses. A cached-browser smoke test falls
+   back to the install-deps path once if the runner image is missing a library.
+
+The e2e lane uses the normal Playwright webServer path as a simplification of the CI script — one
+production build and one `next start`, then the full browser suite — not as a fix for the red run.
+The SLA spec runs under file-level serial mode so G-M3-3 and G-M3-4 cannot overlap. The 5 s goal and
+15 s regression ceiling are unchanged; this is scheduling, not a budget change.
+
+**After — run 47255501417 (PR #195, `ee60085`), 5m56s wall clock.**
+
+| Job | Started | Completed | Duration |
+| :--- | :--- | :--- | ---: |
+| `test` | 02:57:15Z | 03:02:04Z | **4m49s** |
+| `e2e` | 02:57:14Z | 03:03:10Z | **5m56s** |
+| Run (both jobs in parallel) | 02:57:12Z | 03:03:10Z | **5m56s** |
+
+Both jobs passed. The `test` lane ran 748 unit/integration tests across 71 files and 86 API tests
+across 14 files; the e2e lane passed **85/85** browser tests in **3.1m**. The browser cache was a hit:
+`Install Playwright Chromium` completed in 4 s and the `--with-deps` apt step was skipped.
+
+The first split run (47252793488) was red, and the missing routine seed is the proven cause: 47 tests
+failed and 2 did not run; the failure contexts inspected showed the app rendering "No routine content
+yet"; the import route logged "Legacy import produced no sessions: seeded routine content is
+unavailable."; and the job log showed Supabase starting without a seed (`WARN: no files matched
+pattern: supabase/seed.sql`). The next run after adding `db:seed` and `db:seed:stretches`
+(47255501417) was green with 85/85. That is the fix this measurement depends on.
+
+The normal Playwright webServer is a simplification, not a defect fix. It replaces the custom
+prestarted-server, readiness and cleanup shell with the same `npm run build && npm run start` path the
+green single-job run used, so CI has one server and one lifecycle to maintain. The manual path was not
+shown to cause the red run; the missing seed was.
+
+**17m23s → 5m56s: a 66% reduction in critical-path wall clock**, against the ≤8 minute target.
+
+### Merge order with #194
+
+#194 and #195 both carry the `test.describe.configure({ mode: 'serial' })` hunk in
+`tests/e2e/sla.spec.ts`. Merge #194 first; then rebase #195 onto `main` and keep one copy of the hunk
+(the rest of #195 is independent). If #195 lands first, rebase #194 and drop its serial hunk.

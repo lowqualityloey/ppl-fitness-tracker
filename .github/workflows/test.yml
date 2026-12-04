@@ -282,11 +282,13 @@ jobs:
           # The latency gates run alone, on one worker: G-M3-3 opens two contexts and
           # measures twenty propagations while G-M3-4 drains a sixty-mutation queue,
           # and their overlap is what missed the G-M3-4 ceiling in run 47240473762.
-          PLAYWRIGHT_JSON_OUTPUT_FILE=test-results/playwright-sla.json npx playwright test tests/e2e/sla.spec.ts tests/e2e/sync-latency.spec.ts --workers=1
+          npx playwright test tests/e2e/sla.spec.ts tests/e2e/sync-latency.spec.ts --workers=1
           sla_status=$?
+          cp test-results/playwright.json test-results/playwright-sla.json 2>/dev/null || true
 
-          PLAYWRIGHT_JSON_OUTPUT_FILE=test-results/playwright-functional.json npx playwright test --grep-invert "M3 latency goals|production-mode measurements|G-M3-3" --workers=2
+          npx playwright test --grep-invert "M3 latency goals|production-mode measurements|G-M3-3" --workers=2
           functional_status=$?
+          cp test-results/playwright.json test-results/playwright-functional.json 2>/dev/null || true
 
           if [ "$sla_status" -ne 0 ] || [ "$functional_status" -ne 0 ]; then
             exit 1

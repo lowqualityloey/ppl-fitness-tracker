@@ -7,13 +7,7 @@ export default defineConfig({
   // is close to its ceiling" was something to remember rather than something to measure. The JSON file is
   // what makes a red legible afterwards, which is the gap every incident in
   // docs/rca/m4-100-contention-ledger.md was investigated through.
-  reporter: [
-    ["list"],
-    [
-      "json",
-      { outputFile: process.env.PLAYWRIGHT_JSON_OUTPUT_FILE ?? "test-results/playwright.json" },
-    ],
-  ],
+  reporter: [["list"], ["json", { outputFile: "test-results/playwright.json" }]],
   use: {
     baseURL: "http://localhost:3001",
     // `on-first-retry` was unreachable configuration. `retries` is unset in this file and in every spec,
@@ -26,8 +20,8 @@ export default defineConfig({
   },
   // The CI e2e job builds once and starts one production server before invoking
   // Playwright twice (latency gates first, functional suite second). Local runs keep
-  // the self-contained build+start behavior. `PLAYWRIGHT_JSON_OUTPUT_FILE` keeps the
-  // two CI reports from overwriting each other.
+  // the self-contained build+start behavior. The CI step copies the fixed JSON report
+  // after each invocation so both survive in the failure artifact.
   webServer:
     process.env.PLAYWRIGHT_SKIP_WEBSERVER === "1"
       ? undefined

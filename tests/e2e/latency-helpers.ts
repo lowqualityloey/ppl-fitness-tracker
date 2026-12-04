@@ -40,3 +40,31 @@ export function latencySummary(samples: number[]): LatencySummary {
   const aboveP95 = sorted.filter((s) => s > p95).length;
   return { n: sorted.length, median, p95, max, aboveP95, degenerate: aboveP95 === 0 };
 }
+
+export interface DrainMarkers {
+  online?: number;
+  drained?: number;
+}
+
+export interface DrainMeasurement {
+  drainMs: number;
+  usedFallback: boolean;
+}
+
+/**
+ * G-M3-4's clock. Both endpoints are page-side `performance.now()` values when the `online` and
+ * `drained` markers exist; otherwise the Node-side wall clock is the only available duration. The
+ * fallback flag is part of the result so the verdict line can label it rather than printing wall
+ * time under the `online→empty` name.
+ */
+export function measureDrain(markers: DrainMarkers, wallMs: number): DrainMeasurement {
+  if (markers.online !== undefined && markers.drained !== undefined) {
+    return { drainMs: markers.drained - markers.online, usedFallback: false };
+  }
+  return { drainMs: wallMs, usedFallback: true };
+}
+
+export function formatDrainLabel(drainMs: number, usedFallback: boolean): string {
+  const suffix = usedFallback ? ' (wall-clock fallback; page markers missing)' : '';
+  return `online→empty=${drainMs.toFixed(0)}ms${suffix}`;
+}

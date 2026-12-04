@@ -191,10 +191,10 @@ This branch makes two independent changes, both measured against a fresh run rat
    `--with-deps` apt path runs only when the browser cache misses. A cached-browser smoke test falls
    back to the install-deps path once if the runner image is missing a library.
 
-The e2e lane uses the normal Playwright webServer path: one production build and one `next start`,
-then the full browser suite. The SLA spec runs under file-level serial mode so G-M3-3 and G-M3-4
-cannot overlap. The 5 s goal and 15 s regression ceiling are unchanged; this is scheduling, not a
-budget change.
+The e2e lane uses the normal Playwright webServer path as a simplification of the CI script — one
+production build and one `next start`, then the full browser suite — not as a fix for the red run.
+The SLA spec runs under file-level serial mode so G-M3-3 and G-M3-4 cannot overlap. The 5 s goal and
+15 s regression ceiling are unchanged; this is scheduling, not a budget change.
 
 **After — run 47255501417 (PR #195, `ee60085`), 5m56s wall clock.**
 
@@ -208,11 +208,22 @@ Both jobs passed. The `test` lane ran 748 unit/integration tests across 71 files
 across 14 files; the e2e lane passed **85/85** browser tests in **3.1m**. The browser cache was a hit:
 `Install Playwright Chromium` completed in 4 s and the `--with-deps` apt step was skipped.
 
-Two lane-only defects were found and fixed before this measurement, because the first run of the
-split workflow was red for reasons the old single job did not have: (1) the e2e lane's isolated
-Supabase had no routine seed, so every authenticated page rendered "No routine content yet";
-(2) the manual prestarted-server path did not behave like the green webServer path. The final e2e lane
-seeds `db:seed` and `db:seed:stretches` after `supabase start`, uses the normal Playwright webServer,
-and runs `sla.spec.ts` under file-level serial mode.
+The first split run (47252793488) was red, and the missing routine seed is the proven cause: 47 tests
+failed and 2 did not run; the failure contexts inspected showed the app rendering "No routine content
+yet"; the import route logged "Legacy import produced no sessions: seeded routine content is
+unavailable."; and the job log showed Supabase starting without a seed (`WARN: no files matched
+pattern: supabase/seed.sql`). The next run after adding `db:seed` and `db:seed:stretches`
+(47255501417) was green with 85/85. That is the fix this measurement depends on.
+
+The normal Playwright webServer is a simplification, not a defect fix. It replaces the custom
+prestarted-server, readiness and cleanup shell with the same `npm run build && npm run start` path the
+green single-job run used, so CI has one server and one lifecycle to maintain. The manual path was not
+shown to cause the red run; the missing seed was.
 
 **17m23s → 5m56s: a 66% reduction in critical-path wall clock**, against the ≤8 minute target.
+
+### Merge order with #194
+
+#194 and #195 both carry the `test.describe.configure({ mode: 'serial' })` hunk in
+`tests/e2e/sla.spec.ts`. Merge #194 first; then rebase #195 onto `main` and keep one copy of the hunk
+(the rest of #195 is independent). If #195 lands first, rebase #194 and drop its serial hunk.

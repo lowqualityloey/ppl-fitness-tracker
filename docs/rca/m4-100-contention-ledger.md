@@ -185,13 +185,13 @@ while two of them *declare* more permitted waiting than that. Both are now set f
 
 | Spec | Declared waits | Measured solo, quiet box (load 1.08 / 2.33) | Old clock | New clock |
 | :-- | :-- | :-- | :-- | :-- |
-| **G-M3-3** `:367` | 15 000 + 20 × (2 000 + 8 000) = **215 s** — was 5 × 8 000 = 55 s until 2026-12-03, when the sample count was pinned (at n = 5 the nearest-rank p95 *is* the maximum) | **25.7 s at n=5** — 86 % of the 30 s default; ~88 s of measuring at the pinned count | 30 s | 305 s (215 s + `WORKOUT_FLOW_TIMEOUT_MS`) |
-| G-M3-4 `:218` | 10 000 + 15 000 = 25 s | 8.3 s (16.1 s in an earlier solo) | 30 s | 115 s |
-| G-M3-2 `:121` | **none declared** | 5.8 s | 30 s | **30 s, left alone** |
+| **G-M3-3** `:382` | 15 000 + 20 × (2 000 + 8 000) = **215 s** — was 5 × 8 000 = 55 s until 2026-12-03, when the sample count was pinned (at n = 5 the nearest-rank p95 *is* the maximum) | **25.7 s at n=5** — 86 % of the 30 s default; ~88 s of measuring at the pinned count | 30 s | 305 s (215 s + `WORKOUT_FLOW_TIMEOUT_MS`) |
+| G-M3-4 `:233` | 10 000 + 15 000 = 25 s | 8.3 s (16.1 s in an earlier solo) | 30 s | 115 s |
+| G-M3-2 `:136` | **none declared** | 5.8 s | 30 s | **30 s, left alone** |
 
-*Line references in this ledger are as of the run each row cites; the three above were refreshed to the current declarations on 2026-12-03.*
+*Line references in this ledger are as of the run each row cites; the three above were refreshed to the current declarations on 2026-12-04.*
 
-*The "Measured solo" durations are whole-test wall times, including queue construction; the budgeted drains are printed separately by `sla.spec.ts` (G-M3-4's `online→empty`, G-M3-3's p95), not by the list reporter's parenthetical. STATE's 7.2 s whole-test figure was most likely read as a drain exactly once, producing a false 2 247 ms miss; the prior raw log is gone, but a repeat of that 85-test battery measured a 350 ms drain with the same 7.2 s whole-test time. A real 7 s drain is possible under heavy contention (8 358 / 11 676 ms in the M4-91 record); the lost raw log cannot distinguish such apply-path contention from a harness/network delay, and no uncontended run reproduced it.*
+*The "Measured solo" durations are whole-test wall times, including queue construction; the budgeted drains are printed separately by `sla.spec.ts` (G-M3-4's `online→empty`, G-M3-3's p95), not by the list reporter's parenthetical. The G-M3-4 history is owned by the G-M3-4 header in `tests/e2e/sla.spec.ts`.*
 
 G-M3-3's number is the one that retires the story. Audit 19 recorded it "running out its 30 s *test* budget
 while printing a **passing** measurement", and that is exactly what a 25.7 s quiet-box baseline inside a
@@ -263,7 +263,7 @@ The green repro produced per-spec durations for all 61 specs. Slowest four, agai
 
 | Spec | Duration | Its real clock | Utilisation |
 | :-- | :-- | :-- | :-- |
-| `sla.spec.ts:367` G-M3-3 | 90–126 s at n=20 (25.6 s at the old n=5) | 305 s (from its 215 s of declared waits) | 30–41 % |
+| `sla.spec.ts:382` G-M3-3 | 90–126 s at n=20 (25.6 s at the old n=5) | 305 s (from its 215 s of declared waits) | 30–41 % |
 | `timers.spec.ts:307` | 23.6 s | 90 s (`WORKOUT_FLOW_TIMEOUT_MS`, already present at `:308`) | 26 % |
 | `session-runner.spec.ts:202` | 18.3 s | 90 s | 20 % |
 | `lighthouse.spec.ts:276` | 13.5 s | **30 s default** → now 240 s | **45 % → 6 %** |

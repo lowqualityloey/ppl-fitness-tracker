@@ -6,7 +6,12 @@ import {
   waitForSynced,
   warmUpAndStart,
 } from './runner-fixtures';
-import { latencySummary, type LatencySummary } from './latency-helpers.js';
+import {
+  formatDrainLabel,
+  latencySummary,
+  measureDrain,
+  type DrainMarkers, type LatencySummary,
+} from './latency-helpers.js';
 
 /**
  * M3-10 (#67): the G-M3 latency goals, **measured on the production build** the Playwright
@@ -86,6 +91,16 @@ const G_M3_3_DECLARED_WAIT_MS = G_M3_3_BADGE_WINDOW_MS + G_M3_3_SAMPLES * G_M3_3
  * The ceiling actually asserted, and it is deliberately looser than the goal — for a reason that
  * has to survive review, because this is the line item most likely to be mistaken for a loosened
  * gate.
+ *
+ * The number this gate prints is the page-side `online→empty` drain, not the test's whole
+ * duration. The list reporter's parenthetical and Playwright's JSON `duration` are the whole test:
+ * session setup, navigation, and the 60 taps — roughly 6–9 s in later runs, 16.1 s solo on a quiet
+ * box. A 7.2 s whole-test time was most likely read as a 7.2 s drain and recorded as a 2 247 ms
+ * miss; the repeat battery measured a 350 ms drain in that same 7.2 s test, with one 258 ms POST,
+ * and the prior raw log is gone. If the 7 247 ms was a real drain, it was a one-off
+ * contention/retry: M4-91 records 11 676 ms under contention and 8 358 ms under a 6.5 s injected
+ * apply delay, while no uncontended run reproduced it. The repeat used a webpack build because
+ * Turbopack rejects the mirror's symlinked `node_modules`; the server apply path is unchanged.
  *
  * The 4.7–9.7 s bimodality this guard was originally sized for was the pre-`9ca17cc` backoff
  * defect: full-jitter windows grown during the offline phase survived reconnect because nothing
@@ -219,9 +234,8 @@ test.describe('M3 latency goals (production build)', () => {
     /*
      * Its own declared waits (25 s) plus the allowance this repo already uses for a workout walked
      * through the UI, because building a 60-mutation queue *is* that much flow. Measured solo on a quiet
-     * box: 16.1 s, against the 30 s default it used to have to fit inside. That 16.1 s (and the
-     * list reporter's parenthetical) is the whole test; the budgeted number is the drain printed
-     * below, not either whole-test time.
+     * box: 16.1 s, against the 30 s default it used to have to fit inside. The budgeted drain and
+     * the whole-test distinction are defined in the G-M3-4 header above.
      */
     test.setTimeout(G_M3_4_DECLARED_WAIT_MS + WORKOUT_FLOW_TIMEOUT_MS);
     const auth = await createTestSession('e2e-sla-drain');
@@ -277,7 +291,7 @@ test.describe('M3 latency goals (production build)', () => {
        */
       await page.evaluate(() => {
         const w = window as unknown as {
-          __m: { online?: number; drained?: number };
+          __m: DrainMarkers;
         };
         w.__m = {};
         window.addEventListener('online', (event) => {
@@ -310,13 +324,11 @@ test.describe('M3 latency goals (production build)', () => {
         timeout: G_M3_4_DRAIN_WINDOW_MS,
       });
       const wallMs = Date.now() - start;
-      const m = await page.evaluate<{ online?: number; drained?: number }>(() => {
-        const w = window as unknown as { __m?: { online?: number; drained?: number } };
+      const m = await page.evaluate<DrainMarkers>(() => {
+        const w = window as unknown as { __m?: DrainMarkers };
         return w.__m ?? {};
       });
-      const drainMs =
-        m.online !== undefined && m.drained !== undefined ? m.drained - m.online : wallMs;
-      const usedFallback = m.online === undefined || m.drained === undefined;
+      const { drainMs, usedFallback } = measureDrain(m, wallMs);
       const badge = await page.getByTestId('queue-badge').innerText();
       const refused = /refused/.test(badge) ? Number(badge.match(/(\d+) refused/)?.[1] ?? 0) : 0;
 
@@ -326,8 +338,7 @@ test.describe('M3 latency goals (production build)', () => {
           ? `PASSES the G-M3-4 ${G_M3_4_BUDGET_MS}ms budget`
           : `MISSES the G-M3-4 ${G_M3_4_BUDGET_MS}ms budget by ${(drainMs - G_M3_4_BUDGET_MS).toFixed(0)}ms`;
       console.log(
-        `[G-M3-4] ${verdict} — online→empty=${drainMs.toFixed(0)}ms` +
-          `${usedFallback ? ' (wall-clock fallback; page markers missing)' : ''} ` +
+        `[G-M3-4] ${verdict} — ${formatDrainLabel(drainMs, usedFallback)} ` +
           `node→empty=${wallMs.toFixed(0)}ms superseded=${refused} ` +
           `/api/sync POSTs=${syncPosts.length} [${syncPosts.join(',')}] (one batch: MAX_BATCH=200)`,
 
